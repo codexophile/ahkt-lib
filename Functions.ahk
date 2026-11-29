@@ -1,4 +1,275 @@
-﻿;  MARK: Array
+﻿#Requires AutoHotkey v2.0
+
+;  MARK: Screen
+
+/**
+ * Resizes a window to fill a monitor, minus padding, so it is "almost maximized".
+ * Optionally moves it to another monitor, or only calculates the dimensions
+ * without touching the window.
+ * 
+ * Uses the monitor work area by default (excludes the taskbar). The window's
+ * invisible resize borders on Windows 10/11 are compensated for, so the
+ * *visible* window edges land exactly on the padded rectangle.
+ * 
+ * @param {String|Integer} [win="A"] Any WinTitle accepted by AHK ("A", "ahk_exe notepad.exe", an HWND, etc.).
+ * @param {Integer} [whichMonitor=0] Target monitor number (as in AHK's `MonitorGet`). `0` means the monitor the window is currently on.
+ * @param {Number|Object} [padding=20] Pixels of margin. Either one number for all sides, or an object such as `{left: 10, top: 20, right: 10, bottom: 20}` (omitted sides default to 0).
+ * @param {Boolean} [dryRun=false] If true, the window is not moved or resized; only the dimensions are returned.
+ * @param {Boolean} [useWorkArea=true] If true, use the monitor work area (excludes taskbar); if false, use the full monitor bounds.
+ * @returns {{x: Integer, y: Integer, w: Integer, h: Integer, monitor: Integer}} Visible window rectangle (screen coordinates) plus the monitor number used.
+ * @throws {TargetError} If the window cannot be found.
+ * @throws {ValueError} If `whichMonitor` is invalid or the padding leaves no usable area.
+ * @example
+ * ; Almost-maximize the active window on its current monitor with 20px padding
+ * AlmostMaximize()
+ * @example
+ * ; Send the active window to monitor 2, with 40px left/right and 10px top/bottom padding
+ * AlmostMaximize("A", 2, {left: 40, right: 40, top: 10, bottom: 10})
+ * @example
+ * ; Only query the size, don't move anything
+ * r := AlmostMaximize("ahk_exe notepad.exe", 1, 30, true)
+ * MsgBox(r.w "x" r.h)
+ */
+AlmostMaximize(win := "A", whichMonitor := 0, padding := 20, dryRun := false, useWorkArea := true) {
+  hwnd := WinExist(win)
+  if !hwnd
+    throw TargetError("Window not found: " win)
+
+  ; A maximized/minimized window ignores WinMove, so restore it first (unless dry run).
+  minMax := WinGetMinMax(hwnd)
+  if !dryRun && minMax != 0 {
+    WinRestore(hwnd)
+    minMax := 0
+  }
+
+  ; Resolve the target monitor.
+  count := MonitorGetCount()
+  if whichMonitor = 0 {
+    ; A minimized window has meaningless coordinates, so fall back to the primary monitor.
+    mon := (minMax = -1) ? MonitorGetPrimary() : _AM_MonitorOfWindow(hwnd)
+  } else if IsInteger(whichMonitor) && whichMonitor >= 1 && whichMonitor <= count {
+    mon := whichMonitor
+  } else {
+    throw ValueError("Invalid monitor number (1-" count " available).", , whichMonitor)
+  }
+
+  if useWorkArea
+    MonitorGetWorkArea(mon, &mL, &mT, &mR, &mB)
+  else
+    MonitorGet(mon, &mL, &mT, &mR, &mB)
+
+  ; Normalize padding into four sides.
+  if IsNumber(padding) {
+    pL := pT := pR := pB := padding
+  } else {
+    pL := padding.HasProp("left") ? padding.left : 0
+    pT := padding.HasProp("top") ? padding.top : 0
+    pR := padding.HasProp("right") ? padding.right : 0
+    pB := padding.HasProp("bottom") ? padding.bottom : 0
+  }
+
+  x := mL + pL
+  y := mT + pT
+  w := (mR - mL) - pL - pR
+  h := (mB - mT) - pT - pB
+  if w < 1 || h < 1
+    throw ValueError("Padding is too large for the monitor.", , padding)
+
+  if !dryRun {
+    ; Two passes: when the window crosses to a monitor with a different DPI,
+    ; Windows rescales it after the first move, so apply the target again.
+    loop 2 {
+      f := _AM_FrameOffsets(hwnd)
+      WinMove(x - f.left, y - f.top, w + f.left + f.right, h + f.top + f.bottom, hwnd)
+    }
+  }
+
+  return { x: x, y: y, w: w, h: h, monitor: mon }
+}
+
+/**
+ * Moves the active window to a monitor.
+ * 
+ * The window is placed in the monitor work area, which excludes the taskbar.
+ * A maximized or minimized window is restored before it is moved. Set
+ * `maximized` to true to maximize it on the target monitor afterwards.
+ * 
+ * @param {Integer} monitorIndex Target monitor number (1-based, as in `MonitorGet`).
+ * @param {Boolean} [centered=true] If true, center the window in the target work area; otherwise place it at the work area's top-left corner.
+ * @param {Boolean} [maximized=false] If true, maximize the window after moving it.
+ * @returns {Integer} The window handle that was moved.
+ * @throws {TargetError} If there is no active window.
+ * @throws {ValueError} If `monitorIndex` is invalid.
+ * @example
+ * ; Move the active window to monitor 2 and center it
+ * MoveWindowToMonitor(2)
+ * @example
+ * ; Move the active window to monitor 1 and maximize it
+ * MoveWindowToMonitor(1, , true)
+ */
+MoveWindowToMonitor(monitorIndex, Window := "A", centered := true, maximized := false) {
+
+  hwnd := WinGetID(Window)
+  if !hwnd
+    throw TargetError("No active window.")
+
+  monitorCount := MonitorGetCount()
+  if !IsInteger(monitorIndex) || monitorIndex < 1 || monitorIndex > monitorCount
+    throw ValueError("Invalid monitor number (1-" monitorCount " available).", , monitorIndex)
+
+  minMax := WinGetMinMax(hwnd)
+  if minMax != 0
+    WinRestore(hwnd)
+
+  WinGetPos(, , &windowWidth, &windowHeight, hwnd)
+  MonitorGetWorkArea(monitorIndex, &monitorLeft, &monitorTop, &monitorRight, &monitorBottom)
+
+  if centered {
+    x := monitorLeft + ((monitorRight - monitorLeft) - windowWidth) // 2
+    y := monitorTop + ((monitorBottom - monitorTop) - windowHeight) // 2
+  } else {
+    x := monitorLeft
+    y := monitorTop
+  }
+
+  WinMove(x, y, , , hwnd)
+  if maximized
+    WinMaximize(hwnd)
+
+  return hwnd
+}
+
+/**
+ * Finds the monitor that contains the window's center point, or the nearest
+ * monitor if the center is off-screen.
+ * 
+ * @param {Integer} hwnd Window handle.
+ * @returns {Integer} Monitor number (1-based, as in AHK's `MonitorGet`).
+ */
+_AM_MonitorOfWindow(Window := "A") {
+  try {
+    hwnd := WinGetID(Window)
+  } catch {
+    return 0
+  }
+  WinGetPos(&wx, &wy, &ww, &wh, hwnd)
+  cx := wx + ww // 2
+  cy := wy + wh // 2
+
+  best := MonitorGetPrimary()
+  bestDist := 0x7FFFFFFF
+  loop MonitorGetCount() {
+    MonitorGet(A_Index, &l, &t, &r, &b)
+    ; Distance from the point to the monitor rectangle (0 if inside).
+    dx := Max(l - cx, 0, cx - r)
+    dy := Max(t - cy, 0, cy - b)
+    dist := dx * dx + dy * dy
+    if dist < bestDist {
+      bestDist := dist
+      best := A_Index
+      if dist = 0
+        break
+    }
+  }
+  return best
+}
+
+/**
+ * Gets the next visible, titled top-level window below the active one in
+ * z-order, skipping any window that matches one of the exclusions.
+ * 
+ * @param {Array<String|Integer>} [exclusions=[]] - Windows to skip. Each item is
+ *   either a WinTitle string (any AHK criteria, e.g. `"ahk_exe explorer.exe"`,
+ *   `"ahk_class Shell_TrayWnd"`, `"Untitled - Notepad"`, or combinations such as
+ *   `"ahk_class Chrome_WidgetWin_1 ahk_exe chrome.exe"`) or a numeric HWND.
+ * @returns {Integer} The HWND of the first non-excluded window below the active
+ *   one, or 0 if none is found.
+ * 
+ * @example
+ * ; Skip the taskbar and any Explorer window
+ * hwnd := GetPreviousByZOrder(["ahk_class Shell_TrayWnd", "ahk_exe explorer.exe"])
+ * 
+ * @example
+ * ; Skip this script's own GUI (by HWND) and Spotify
+ * hwnd := GetPreviousByZOrder([myGui.Hwnd, "ahk_exe Spotify.exe"])
+ */
+GetPreviousByZOrder(exclusions := []) {
+  active := WinExist("A")
+  seenActive := false
+
+  for hwnd in WinGetList() {
+    if (hwnd = active) {
+      seenActive := true
+      continue
+    }
+    if (!seenActive)
+      continue
+    if (WinGetTitle(hwnd) = "" || (WinGetExStyle(hwnd) & 0x80)) ; untitled or WS_EX_TOOLWINDOW
+      continue
+    if (IsExcludedWindow(hwnd, exclusions))
+      continue
+    return hwnd
+  }
+  return 0
+}
+
+/**
+ * Checks whether a window matches any entry in an exclusion list.
+ * 
+ * @param {Integer} hwnd - The window handle to test.
+ * @param {Array<String|Integer>} exclusions - WinTitle strings and/or numeric HWNDs.
+ * @returns {Boolean} True if the window matches at least one exclusion.
+ */
+IsExcludedWindow(hwnd, exclusions) {
+  for item in exclusions {
+    criteria := IsInteger(item) ? "ahk_id " item : item
+    ; Combining with ahk_id tests only this specific window against the criteria
+    if WinExist(criteria " ahk_id " hwnd)
+      return true
+  }
+  return false
+}
+
+; Example: Ctrl+Alt+P goes back, ignoring the taskbar and Explorer
+^!p:: {
+  if (hwnd := GetPreviousByZOrder(["ahk_class Shell_TrayWnd", "ahk_exe explorer.exe"]))
+    WinActivate("ahk_id " hwnd)
+}
+
+/**
+ * Measures the invisible border Windows adds around a window (the difference
+ * between the rectangle `WinGetPos` reports and the visible frame bounds).
+ * Returns zeros if the DWM query fails.
+ * 
+ * @param {Integer} hwnd Window handle.
+ * @returns {{left: Integer, top: Integer, right: Integer, bottom: Integer}} Invisible border thickness on each side, in pixels.
+ */
+_AM_FrameOffsets(hwnd) {
+  WinGetPos(&x, &y, &w, &h, hwnd)
+  rect := Buffer(16, 0)
+  ; DWMWA_EXTENDED_FRAME_BOUNDS = 9; returns an HRESULT (0 = success).
+  hr := DllCall("dwmapi\DwmGetWindowAttribute", "Ptr", hwnd, "UInt", 9, "Ptr", rect, "UInt", 16, "UInt")
+  if hr != 0
+    return { left: 0, top: 0, right: 0, bottom: 0 }
+
+  fL := NumGet(rect, 0, "Int")
+  fT := NumGet(rect, 4, "Int")
+  fR := NumGet(rect, 8, "Int")
+  fB := NumGet(rect, 12, "Int")
+  return { left: fL - x, top: fT - y, right: (x + w) - fR, bottom: (y + h) - fB }
+}
+
+MouseGetX() {
+  MouseGetPos(&x)
+  return x
+}
+
+MouseGetY() {
+  MouseGetPos(, &y)
+  return y
+}
+
+;  MARK: Array
 
 ArrayIncludes(arr, value, isRegex := false) {
   for element in arr {
@@ -210,6 +481,7 @@ OpenUrlInBrowser(Url, BrowserName := "Default", ProfileName := "LastUsed") {
     Run Url
     return
   }
+  ProfileName := Join(, "`"", [ProfileName])
   switch (BrowserName) {
     case "Vivaldi":
       BrowserPath := GetAppDataPath() "\Local\Vivaldi\Application\vivaldi.exe"
@@ -233,17 +505,13 @@ OpenUrlInBrowser(Url, BrowserName := "Default", ProfileName := "LastUsed") {
   } else {
     BrowserCommandLine := "--profile-directory=" ProfileName
   }
-  Run BrowserPath " " BrowserCommandLine " " Url
+  FinalCommand := Join(" ", , [BrowserPath, BrowserCommandLine, Url])
+  Run FinalCommand
 }
 
 RunInPrivateProfile(Url) {
-  browserPath := GetVivaldiPath()
-  if (!browserPath) {
-    MsgBox 'Vivaldi not found'
-    return
-  }
-  BrowserCommandLine := browserPath " --profile-directory=`"Profile 1`" --disable-features=LockProfileCookieDatabase"
-  Run browserPath ' ' Url
+  OpenUrlInBrowser(Url, "Chrome", "Profile 1")
+  return
 }
 
 RunInMainProfile(Url) {
@@ -287,6 +555,144 @@ openInTrakt(GivenPath, Prompt := false) {
 
 ;  MARK: Other
 
+/**
+ * Parses command-line arguments in POSIX/GNU style.
+ * 
+ * Supported forms:
+ * - `-v`              short flag
+ * - `-abc`            combined short flags
+ * - `-ofile.txt`      short option with attached value
+ * - `-o file.txt`     short option with separate value
+ * - `--verbose`       long flag
+ * - `--out=file.txt`  long option with `=` value
+ * - `--out file.txt`  long option with separate value
+ * - `--`              end of options; the rest is positional
+ * - `-`               lone dash, treated as positional
+ * 
+ * Long option names are matched case-insensitively. Short options are
+ * case-sensitive (`-v` and `-V` are distinct).
+ * 
+ * @param {Map} spec Map of long option name (no dashes) to its definition.
+ *   Each value may be:
+ *   - a `String`: used as the option's description (flag, no short alias)
+ *   - an object: `{short?: String, value?: Boolean, desc?: String}`, where
+ *     `short` is a one-character alias and `value` is `true` if the option
+ *     requires a value. `{}` means a plain flag.
+ * @param {Array} [args=A_Args] The raw arguments to parse.
+ * @returns {{options: Map, positional: Array}} `options` is a case-insensitive
+ *   Map keyed by the spec's spelling of each name, with `true` for flags or the
+ *   supplied string for value options. `positional` holds non-option arguments in order.
+ * @throws {ValueError} On an unknown option, a missing value, or a value given to a flag.
+ * @example
+ * parsed := ParseArgs(Map(
+ *     "Get-AllWindows", "List every window",
+ *     "Output",         {short: "o", value: true}
+ * ), ["--get-allwindows", "-o", "out.txt", "extra"])
+ * MsgBox parsed.options.Has("get-allwindows")  ; 1
+ * MsgBox parsed.options["Output"]              ; out.txt
+ */
+ParseArgs(spec, args := A_Args) {
+  ; A lone string is treated as a single argument
+  if !(args is Array)
+    args := [args]
+
+  ; Normalize the spec into case-insensitive lookups
+  defs := Map()
+  defs.CaseSense := false
+  shortToName := Map()                 ; case-sensitive on purpose
+  for name, def in spec {
+    norm := { name: name, short: "", value: false, desc: "" }
+    if def is String {
+      norm.desc := def
+    } else if IsObject(def) {
+      if def.HasOwnProp("short")
+        norm.short := def.short
+      if def.HasOwnProp("value")
+        norm.value := !!def.value
+      if def.HasOwnProp("desc")
+        norm.desc := def.desc
+    }
+    defs[name] := norm
+    if norm.short != ""
+      shortToName[norm.short] := name
+  }
+
+  result := { options: Map(), positional: [] }
+  result.options.CaseSense := false
+
+  i := 1
+  while i <= args.Length {
+    arg := args[i]
+
+    ; "--" ends option parsing
+    if arg == "--" {
+      while ++i <= args.Length
+        result.positional.Push(args[i])
+      break
+    }
+
+    ; Long option: --name or --name=value
+    if SubStr(arg, 1, 2) == "--" {
+      body := SubStr(arg, 3)
+      eq := InStr(body, "=")
+      given := eq ? SubStr(body, 1, eq - 1) : body
+
+      if !defs.Has(given)
+        throw ValueError("Unknown option: --" given)
+
+      def := defs[given]
+      if def.value {
+        if eq
+          result.options[def.name] := SubStr(body, eq + 1)
+        else if i < args.Length
+          result.options[def.name] := args[++i]
+        else
+          throw ValueError("Option --" def.name " requires a value")
+      } else {
+        if eq
+          throw ValueError("Option --" def.name " does not take a value")
+        result.options[def.name] := true
+      }
+    }
+    ; Short option(s): -v, -abc, -ofile, -o file
+    else if SubStr(arg, 1, 1) == "-" && StrLen(arg) > 1 {
+      pos := 2
+      while pos <= StrLen(arg) {
+        c := SubStr(arg, pos, 1)
+        if !shortToName.Has(c)
+          throw ValueError("Unknown option: -" c)
+
+        def := defs[shortToName[c]]
+        if def.value {
+          rest := SubStr(arg, pos + 1)
+          if rest != ""
+            result.options[def.name] := rest
+          else if i < args.Length
+            result.options[def.name] := args[++i]
+          else
+            throw ValueError("Option -" c " requires a value")
+          break
+        }
+        result.options[def.name] := true
+        pos++
+      }
+    }
+    ; Positional (including a lone "-")
+    else {
+      result.positional.Push(arg)
+    }
+    i++
+  }
+  return result
+}
+
+IsADoubleTap() {
+  if (A_ThisHotkey = A_PriorHotkey) and (A_TimeSincePriorHotkey < 180) {
+    return true
+  } else
+    return false
+}
+
 RunDirElectron(DirPath, Args := []) {
   ElectronExePath := A_AppData "\Electron Fiddle\electron-bin\current\electron.exe"
   if !FileExist(ElectronExePath) {
@@ -306,7 +712,12 @@ KandoBlackList := [
   'REANIMAL  '
 ]
 TriggerKando() {
-  if (ArrayIncludes(KandoBlackList, WinGetTitle("A"))) {
+  try ActiveWinTitle := WinGetTitle("A")
+  catch {
+    Send '{LButton}'
+    return
+  }
+  if (ArrayIncludes(KandoBlackList, ActiveWinTitle)) {
     Send '{LButton}'
     return
   }
@@ -554,9 +965,37 @@ HiddenCommandLine(cmd) {
 
 ;  MARK: Window functions
 
-GroupAddWrapper(GroupName, WindowsTitles*) {
-  for title in WindowsTitles {
-    GroupAdd(GroupName, title)
+/**
+ * Adds one or more window criteria to an AutoHotkey window group.
+ * 
+ * Each entry can be either a plain WinTitle string (e.g. `"ahk_exe app.exe"`),
+ * or an options object with the shape `{ title: String, excludeTitle?: String }`.
+ * Entries that are omitted (e.g. from a trailing comma in the call) are skipped.
+ * 
+ * @param {String} GroupName - Name of the window group to add the criteria to.
+ * @param {...(String | { title: String, excludeTitle?: String })} WindowEntries -
+ *   Window criteria. Strings are used as the WinTitle directly. Objects must
+ *   have a `title` property (the WinTitle) and may have an `excludeTitle`
+ *   property; windows whose titles contain it are not matched.
+ * @returns {void}
+ * @example
+ * GroupAddWrapper("StayOnSecondMonitor",
+ *   { title: "ahk_exe avidemux.exe", excludeTitle: "Encoding" },
+ *   "ahk_exe ebook-viewer.exe",
+ * )
+ */
+GroupAddWrapper(GroupName, WindowEntries*) {
+  for windowEntry in WindowEntries {
+    ; Skip omitted entries (e.g. from a trailing comma in the call)
+    if !IsSet(windowEntry)
+      continue
+
+    if IsObject(windowEntry) {
+      excludeTitle := windowEntry.HasProp("excludeTitle") ? windowEntry.excludeTitle : ""
+      GroupAdd(GroupName, windowEntry.title, , excludeTitle)
+    } else {
+      GroupAdd(GroupName, windowEntry)
+    }
   }
 }
 
@@ -657,7 +1096,46 @@ EaseInOutCubic(t) {
   return t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2
 }
 
+/**
+ * Checks whether a window exists but is hidden.
+ * Temporarily enables DetectHiddenWindows, and restores the previous setting afterwards.
+ * @param {String|Integer} winTitle - Any WinTitle accepted by AHK.
+ * @returns {Boolean} True only if the window exists and is hidden.
+ */
+IsWindowHidden(winTitle) {
+  static WS_VISIBLE := 0x10000000
+  prev := A_DetectHiddenWindows
+  DetectHiddenWindows true
+  try {
+    if !WinExist(winTitle)
+      return false
+    return !(WinGetStyle(winTitle) & WS_VISIBLE)
+  } finally {
+    DetectHiddenWindows prev
+  }
+}
+
 ;  MARK: String functions
+
+/**
+ * Checks whether a string is syntactically valid as a Windows file or folder path.
+ * Supports drive-letter paths (`C:\dir\file.txt`, `C:\`) and UNC paths
+ * (`\\server\share\dir\file.txt`). Does NOT check whether the path exists.
+ * Rejects characters illegal in Windows paths (`< > : " / | ? *`) and control
+ * characters, which also rejects multi-line text.
+ * 
+ * @param {String} path - The string to test. Leading/trailing whitespace is ignored.
+ * @returns {Boolean} `true` if the trimmed string looks like a valid path, otherwise `false`.
+ * @example
+ * IsValidPath("C:\Users\Jay\file.txt")  ; true
+ * IsValidPath("\\server\share\a.txt")   ; true
+ * IsValidPath("hello world")            ; false
+ */
+IsValidPath(path) {
+  static seg := '[^<>:"/\\|?*\x00-\x1F]'
+  static pattern := '^(?:[A-Za-z]:\\(?:' seg '+\\)*' seg '*|\\\\' seg '+\\' seg '+(?:\\' seg '+)*\\?)\z'
+  return RegExMatch(Trim(path), pattern) > 0
+}
 
 GetLine(text, lineNumber) {
   lines := StrSplit(text, "`n", "`r")
@@ -710,7 +1188,7 @@ ClipSend(Text, PS := "") {
   Send("^v")
   if PS
     Send(PS)
-  Sleep 1000
+  Sleep 250
   A_Clipboard := ClipSave
 }
 
@@ -732,4 +1210,50 @@ SplitIntoLines(text, lineLength := 40) {
   }
 
   return RTrim(result)
+}
+
+UrlUnescape(Url, Flags := 0x00140000) {
+  return !DllCall("Shlwapi.dll\UrlUnescape", "Ptr", StrPtr(Url), "Ptr", 0, "UInt", 0, "UInt", Flags, "UInt") ? Url : ""
+}
+
+;  MARK: Downloaders
+
+InvokeYtdlp(Url, Destination := "unset", Mode := "quick", Browser := "", Profile := "", title := "",
+  SkipAlreadyExistsPrompt := false) {
+  ; RegEx := RegExMatch(Url, "^[`'`"].+?[`'`"]$")
+  ; if (!RegEx)
+  ; Url := Join("", "'", [Url])
+  RunWhat := Join(" ", , [
+    "pwsh",
+    "-NoProfile",
+    ; "-noexit",
+    "-file", '"c:\mega\IDEs\powershell\yt-dlp\yt-dlp.ps1"',
+    "-mode", Join("", '"', [Mode]),
+    "-destination", Join("", '"', [Destination]),
+    "-browser", Join("", '"', [Browser]),
+    "-BrowserProfile", Join("", '"', [Profile]),
+    "-GivenName", Join("", '"', [title]),
+    "-url", Join("", '"', [Url]),
+    SkipAlreadyExistsPrompt ? "-SkipAlreadyExistsPrompt" : ""
+  ])
+  ; A_Clipboard := RunWhat
+  ; return
+  Run(RunWhat)
+}
+
+InvokeGallerydl(Url, Destination := '', Browser := '', Profile := '', totalCount := '') {
+  ; Run "pwsh -noexit -file C:\mega\IDEs\powershell\gallery-dl\gallery-dl-main.ps1 -url " url " -destination " destination " -mode " Mode
+  RunWhat := Join(" ", , [
+    "pwsh",
+    "-noexit",
+    "-NoProfile",
+    "-file", "C:\mega\IDEs\powershell\gallery-dl\gallery-dl-main.ps1",
+    "-url", url,
+    "-destination", destination,
+    "-browser", Join("", '"', [Browser]),
+    "-BrowserProfile", Join("", '"', [Profile]),
+    ; "-mode", Mode
+    "-totalCount", Join("", '"', [totalCount])
+  ])
+  Run(RunWhat)
 }
