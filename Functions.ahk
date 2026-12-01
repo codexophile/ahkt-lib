@@ -476,22 +476,23 @@ GetDefaultBrowser() {
   return exePath
 }
 
-OpenUrlInBrowser(Url, BrowserName := "Default", ProfileName := "LastUsed") {
+OpenUrlInBrowser(Url, BrowserName := "default", ProfileName := "LastUsed") {
   if (BrowserName = "Default" AND ProfileName = "LastUsed") {
     Run Url
     return
   }
   ProfileName := Join(, "`"", [ProfileName])
+  BrowserName := StrLower(BrowserName)
   switch (BrowserName) {
-    case "Vivaldi":
+    case "vivaldi":
       BrowserPath := GetAppDataPath() "\Local\Vivaldi\Application\vivaldi.exe"
-    case "Chrome":
+    case "chrome":
       BrowserPath := EnvGet('ProgramW6432') "\Google\Chrome\Application\chrome.exe"
-    case "Edge":
+    case "edge":
       BrowserPath := EnvGet('ProgramW6432') "\Microsoft\Edge\Application\msedge.exe"
-    case "Firefox":
+    case "firefox":
       BrowserPath := EnvGet('ProgramW6432') "\Mozilla Firefox\firefox.exe"
-    case "Default":
+    case "default":
       BrowserPath := GetDefaultBrowser()
     default:
       MsgBox "Unsupported browser: " BrowserName
@@ -1236,7 +1237,7 @@ InvokeYtdlp(Url, Destination := "unset", Mode := "quick", Browser := "", Profile
     "-url", Join("", '"', [Url]),
     SkipAlreadyExistsPrompt ? "-SkipAlreadyExistsPrompt" : ""
   ])
-  ; A_Clipboard := RunWhat
+  A_Clipboard := RunWhat
   ; return
   Run(RunWhat)
 }
