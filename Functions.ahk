@@ -610,6 +610,70 @@ openInTrakt(GivenPath, Prompt := false) {
 
 ;  MARK: Other
 
+#Requires AutoHotkey v2.0
+
+/**
+ * Converts any value into a readable, indented string for debugging.
+ * 
+ * Expands `Array`, `Map` and object own properties recursively.
+ * Dynamic properties are labelled but not invoked, to avoid side effects.
+ * 
+ * @param {Any} value - The value to describe.
+ * @param {Integer} [maxDepth=5] - Maximum number of nesting levels to expand.
+ * @param {Integer} [currentDepth=0] - Current recursion level. Leave as default.
+ * @param {Map} [ancestorObjects] - Parent object addresses, used to detect circular references. Leave as default.
+ * @returns {String} A readable representation of the value.
+ * @example
+ * MsgBox Stringify(Map("name", "Jay", "scores", [1, 2, 3]))
+ */
+Stringify(value, maxDepth := 5, currentDepth := 0, ancestorObjects := Map()) {
+   if value is String
+      return '"' value '"'
+   if !IsObject(value)
+      return String(value)
+
+   typeName := Type(value)
+   if value is Func
+      return typeName " " value.Name
+   if !(value is Object)  ; e.g. COM objects
+      return typeName
+   if ancestorObjects.Has(ObjPtr(value))
+      return typeName " <circular>"
+   if currentDepth >= maxDepth
+      return typeName " <max depth>"
+
+   ancestorObjects[ObjPtr(value)] := true
+   indentation := ""
+   loop currentDepth + 1
+      indentation .= "    "
+   memberLines := ""
+
+   if value is Array {
+      loop value.Length {
+         elementText := value.Has(A_Index)
+            ? Stringify(value[A_Index], maxDepth, currentDepth + 1, ancestorObjects)
+            : "<unset>"
+         memberLines .= indentation A_Index ": " elementText "`n"
+      }
+   } else if value is Map {
+      for mapKey, mapValue in value
+         memberLines .= indentation Stringify(mapKey, 1) ": "
+         . Stringify(mapValue, maxDepth, currentDepth + 1, ancestorObjects) "`n"
+   } else {
+      for propertyName in value.OwnProps() {
+         propertyDescriptor := value.GetOwnPropDesc(propertyName)
+         propertyText := propertyDescriptor.HasOwnProp("Value")
+            ? Stringify(propertyDescriptor.Value, maxDepth, currentDepth + 1, ancestorObjects)
+            : "<dynamic property>"
+         memberLines .= indentation propertyName ": " propertyText "`n"
+      }
+   }
+
+   ancestorObjects.Delete(ObjPtr(value))
+   closingIndentation := SubStr(indentation, 5)
+   return typeName " {`n" memberLines closingIndentation "}"
+}
+
 pwsh(args*) {
    pwshPath := GetPwshPath()
    if !pwshPath
